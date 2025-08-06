@@ -1,0 +1,169 @@
+#define BLYNK_TEMPLATE_ID "TMPL2Y1gnEzXh"
+#define BLYNK_TEMPLATE_NAME "IoT Based IV Bag Monitoring and Alerting System"
+#define BLYNK_AUTH_TOKEN "5ldQa7Gl_2SO2eBFlLdtTT6EvTeFb51S"
+#define BLYNK_PRINT Serial
+
+#include <WiFi.h>
+#include <WiFiClient.h>
+#include <BlynkSimpleEsp32.h>
+#include <LiquidCrystal_I2C.h>
+#include "HX711.h"
+#include <DHT.h>
+#include <SoftwareSerial.h>
+
+// WiFi credentials
+char auth[] = BLYNK_AUTH_TOKEN;
+char ssid[] = "Tahqiiq System";
+char pass[] = "614444259";
+
+// LCD
+LiquidCrystal_I2C lcd(0x27, 20, 4);
+
+// HX711 load cell
+HX711 scale;
+const byte DOUT_PIN = 23;
+const byte CLK_PIN = 19;
+float calibration_factor = 102500;
+
+// Buzzer & LEDs
+const byte BUZZER_PIN = 25;
+const byte red_PIN = 14;
+const byte green_PIN = 18;
+
+// Temperature sensor
+#define DHTPIN 15
+#define DHTTYPE DHT11
+DHT dht(DHTPIN, DHTTYPE);
+
+// GSM Module (SIM900)
+#define RXD2 16  // SIM900 TX
+#define TXD2 17  // SIM900 RX (via voltage divider)
+SoftwareSerial sim900(RXD2, TXD2); // RX, TX
+
+float weight;
+int liter, val;
+float temperature;
+
+void setup() {
+  Serial.begin(115200);
+  sim900.begin(9600);  // GSM baudrate
+  Wire.begin(4, 5);  // 👈 SDA = GPIO 4, SCL = GPIO 5
+  delay(1000);
+  sim900.println("AT"); // Wake up GSM
+  delay(1000);
+
+  pinMode(BUZZER_PIN, OUTPUT);
+  pinMode(red_PIN, OUTPUT);
+  pinMode(green_PIN, OUTPUT);
+  digitalWrite(green_PIN, HIGH);
+  dht.begin();
+
+  lcd.init();
+  lcd.backlight();
+
+  scale.begin(DOUT_PIN, CLK_PIN);
+  scale.set_scale();
+  scale.tare();
+
+  Serial.println("IV Monitor Initializing...");
+  Blynk.begin(auth, ssid, pass);
+}
+
+void loop() {
+  Blynk.run();
+  measureWeight();
+  readTemperature();
+  delay(2000);
+}
+
+void measureWeight() {
+  scale.set_scale(calibration_factor);
+  weight = scale.get_units(5);
+  if (weight < 0) weight = 0.00;
+
+  liter = weight * 1000; // Convert kg to mL (assumed)
+  val = map(liter, 0, 505, 0, 100);
+
+  // LCD
+  lcd.clear();
+  lcd.setCursor(1, 0);
+  lcd.print("IOT Based IV Bag");
+  lcd.setCursor(2, 1);
+  lcd.print("Monitoring System");
+  lcd.setCursor(1, 2);
+  lcd.print("IV Bottle = ");
+  lcd.print(liter);
+  lcd.print(" mL");
+  lcd.setCursor(1, 3);
+  lcd.print("IV Bag = ");
+  lcd.print(val);
+  lcd.print("%");
+
+  // Alerts
+  if (val <= 50 && val >= 10) {
+ Blynk.logEvent("iv_alert", "IV Bottle is too LOW");
+    digitalWrite(BUZZER_PIN, HIGH);
+    digitalWrite(red_PIN, HIGH);
+      delay(500);  // Wait before next cycle
+
+        digitalWrite(BUZZER_PIN, LOW);
+    digitalWrite(red_PIN, LOW);
+      delay(500);  // Wait before next cycle
+
+    digitalWrite(BUZZER_PIN, HIGH);
+    digitalWrite(red_PIN, HIGH);
+      delay(500);  // Wait before next cycle
+
+    digitalWrite(BUZZER_PIN, LOW);
+    digitalWrite(red_PIN, LOW);
+    sendSMS("IV Bag is below 20%! Immediate attention needed.");
+  } else {
+    digitalWrite(BUZZER_PIN, LOW);
+    digitalWrite(red_PIN, LOW);
+  }
+
+  Blynk.virtualWrite(V0, liter);
+  Blynk.virtualWrite(V1, val);
+}
+
+void readTemperature() {
+  float temperature = dht.readTemperature();
+  float humidity = dht.readHumidity();
+  Serial.print("Temp: ");
+  Serial.println(temperature);
+  Blynk.virtualWrite(V2, temperature);
+  Blynk.virtualWrite(V3, humidity);
+
+  lcd.setCursor(0, 2);
+  lcd.print("Temp: ");
+  lcd.print(temperature, 1);
+  lcd.print((char)223);
+  lcd.print("C    ");
+
+  Blynk.virtualWrite(V2, temperature);
+
+  if (temperature >= 33.0) {
+    sendSMS("Warning: High temperature detected!");
+  }
+}
+
+void buzzerBeep() {
+  digitalWrite(BUZZER_PIN, HIGH);
+  digitalWrite(red_PIN, HIGH);
+  delay(300);
+  digitalWrite(BUZZER_PIN, LOW);
+  digitalWrite(red_PIN, LOW);
+  delay(300);
+}
+
+void sendSMS(String message) {
+  sim900.println("AT+CMGF=1");
+  delay(1000);
+  sim900.println("AT+CMGS=\"0618230044\""); // Replace with recipient number
+  delay(1000);
+  sim900.print(message);
+  delay(500);
+  sim900.write(26); // CTRL+Z
+  delay(5000);
+  Serial.println("SMS Sent: " + message);
+}
